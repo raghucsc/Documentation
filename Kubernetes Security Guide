@@ -1,0 +1,214 @@
+# Kubernetes Security Hardening Guide
+
+This document provides step-by-step instructions to secure a Kubernetes cluster like a professional, covering cluster security, access control, network isolation, workload restrictions, Istio/mTLS, supply chain security, secrets management, and runtime monitoring.
+
+---
+
+## 1️⃣ RBAC & Access Control
+
+### a) Enable RBAC (if not already)
+
+```bash
+kubectl api-versions | grep rbac
+```
+
+### b) Create a read-only role
+
+```yaml
+# read-only-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: dev
+  name: read-only
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "configmaps"]
+  verbs: ["get", "list", "watch"]
+```
+
+```bash
+kubectl apply -f read-only-role.yaml
+kubectl create rolebinding read-only-binding --role=read-only --user=dev-user -n dev
+```
+
+---
+
+## 2️⃣ Namespace Isolation & Network Policies
+
+### a) Create a namespace
+
+```bash
+kubectl create namespace secure-app
+```
+
+### b) Apply default deny NetworkPolicy
+
+```yaml
+# deny-all.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: secure-app
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+```
+
+```bash
+kubectl apply -f deny-all.yaml
+```
+
+---
+
+## 3️⃣ Pod Security / Workload Restrictions
+
+### a) Security context
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+```
+
+### b) Resource limits
+
+```yaml
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+```
+
+---
+
+## 4️⃣ Istio / Service Mesh Security
+
+### a) Install Istio with demo profile
+
+```bash
+istioctl install --set profile=demo -y
+```
+
+### b) Enable automatic sidecar injection
+
+```bash
+kubectl label namespace secure-app istio-injection=enabled --overwrite
+kubectl delete pod --all -n secure-app  # restart pods
+```
+
+### c) Enforce strict mTLS
+
+```bash
+cat <<EOF | kubectl apply -f -
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: secure-app
+spec:
+  mtls:
+    mode: STRICT
+EOF
+```
+
+---
+
+## 5️⃣ Image & Supply Chain Security
+
+### a) Admission policy for trusted images (Kyverno)
+
+```yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: check-trusted-images
+spec:
+  validationFailureAction: enforce
+  rules:
+    - name: image-registry
+      match:
+        resources:
+          kinds:
+          - Pod
+      validate:
+        message: "Only images from quay.io/your-org are allowed"
+        pattern:
+          spec:
+            containers:
+            - image: "quay.io/your-org/*"
+```
+
+### b) Scan images
+
+```bash
+trivy image <your-image>:<tag>
+```
+
+---
+
+## 6️⃣ Secrets Management
+
+* Use Kubernetes Secrets encrypted at rest:
+
+```bash
+kubectl create secret generic db-creds --from-literal=username=admin --from-literal=password=secret -n secure-app
+```
+
+* Or use external secret managers: Vault, AWS Secrets Manager, Azure Key Vault.
+
+---
+
+## 7️⃣ Audit, Monitoring & Runtime Security
+
+### a) Enable audit logs
+
+* Configure API server audit logging and forward to ELK/Splunk.
+
+### b) Runtime threat detection
+
+```bash
+# Install Falco
+kubectl apply -f https://raw.githubusercontent.com/falcosecurity/charts/main/falco/falco-namespace.yaml
+kubectl apply -f https://raw.githubusercontent.com/falcosecurity/charts/main/falco/falco.yaml
+```
+
+### c) Periodic checks
+
+```bash
+kube-bench  # CIS benchmark
+kube-hunter # penetration testing
+```
+
+---
+
+## 8️⃣ Optional: Encryption & TLS Everywhere
+
+* TLS for API server, Ingress, and Istio mTLS.
+* Encrypt etcd at rest:
+
+```yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+    providers:
+      - aescbc:
+          keys:
+            - name: key1
+              secret: <base64-secret>
+      - identity: {}
+```
+
+---
+
+✅ Following this guide will secure your cluster across access, network, workloads, supply chain, secrets, and runtime monitoring.
